@@ -28,9 +28,9 @@ var (
 )
 
 const (
-	updateCacheKey = "update_check_cache"
-	updateCacheTTL = 1200 // 20 minutes
-	githubRepo     = "Wei-Shaw/sub2api"
+	updateCacheKey      = "update_check_cache"
+	updateCacheTTL      = 1200 // 20 minutes
+	githubRepo          = "Wei-Shaw/sub2api"
 	updateRepositoryEnv = "UPDATE_GITHUB_REPOSITORY"
 
 	// Security: allowed download domains for updates
