@@ -1,4 +1,5 @@
 name: Build patched release
+run-name: Patched release ${{ inputs.upstream_tag || 'latest' }}
 
 on:
   workflow_dispatch:
