@@ -1,0 +1,112 @@
+name: Build patched release
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Upstream release tag (defaults to latest stable release)
+        required: false
+        type: string
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patched-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PATCHED_BRANCH: patched
+    steps:
+      - name: Checkout patched branch
+        uses: actions/checkout@v4
+        with:
+          ref: patched
+          fetch-depth: 0
+      - name: Resolve upstream release
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.upstream_tag }}" ]; then
+            TAG="${{ inputs.upstream_tag }}"
+          else
+            TAG="$(gh release view --repo Wei-Shaw/sub2api --json tagName --jq .tagName)"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Merge upstream release while keeping patches
+        if: steps.meta.outputs.exists != 'true'
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/Wei-Shaw/sub2api.git
+          git fetch upstream "refs/tags/${{ steps.meta.outputs.tag }}" --no-tags
+          git merge --no-edit FETCH_HEAD
+          git push origin "HEAD:${PATCHED_BRANCH}"
+      - name: Install frontend dependencies
+        if: steps.meta.outputs.exists != 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - name: Set up Node
+        if: steps.meta.outputs.exists != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Build embedded frontend
+        if: steps.meta.outputs.exists != 'true'
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Set up Go
+        if: steps.meta.outputs.exists != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Run patched backend tests
+        if: steps.meta.outputs.exists != 'true'
+        working-directory: backend
+        run: go test -tags=unit -count=1 ./internal/service ./internal/handler ./internal/config ./cmd/server
+      - name: Build Linux binary and release asset
+        if: steps.meta.outputs.exists != 'true'
+        shell: bash
+        run: |
+          VERSION='${{ steps.meta.outputs.version }}'
+          COMMIT="${GITHUB_SHA}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p "${RUNNER_TEMP}/release-package" dist
+          (
+            cd backend
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embed -trimpath \
+              -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.Date=${DATE} -X main.BuildType=release" \
+              -o "${RUNNER_TEMP}/release-package/sub2api" ./cmd/server
+          )
+          tar -C "${RUNNER_TEMP}/release-package" -czf "dist/sub2api_linux_amd64.tar.gz" sub2api
+          (cd dist && sha256sum sub2api_linux_amd64.tar.gz > checksums.txt)
+          echo "asset=${RUNNER_TEMP}/release-package/sub2api" >> "$GITHUB_OUTPUT"
+      - name: Publish patched GitHub release
+        if: steps.meta.outputs.exists != 'true'
+        shell: bash
+        run: |
+          TAG='${{ steps.meta.outputs.tag }}'
+          gh release create "${TAG}" dist/sub2api_linux_amd64.tar.gz dist/checksums.txt \
+            --repo "${{ github.repository }}" \
+            --title "${TAG} patched" \
+            --notes "Patched build of upstream ${TAG}. Includes local cache-rate, cache-key, model-discovery, deterministic-error, SSE-integrity and graceful-shutdown patches."
